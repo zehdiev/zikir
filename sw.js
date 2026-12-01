@@ -1,105 +1,105 @@
-/* Зикирь – service worker (v2).
-   В браузъра нищо не се тегли предварително. Пълното изтегляне за офлайн става в инсталираното
-   приложение (страницата праща 'download').
+/* Зикирь – service worker (v3).
+   Всяка отворена страница се пази веднага; пълното изтегляне за офлайн тръгва от всяка страница
+   (и в браузъра, и в инсталираното приложение) и продължава при всяко отваряне, докато не завърши.
    При обновяване: тегли се само променените файлове; старото офлайн копие се пази и използва,
-   докато новото не стане пълно. Файлът се генерира автоматично. Версия: 7a57ebd088 */
-const VERSION = 'zikir-7a57ebd088';
+   докато новото не стане пълно. Файлът се генерира автоматично. Версия: 8c49d6f60f */
+const VERSION = 'zikir-8c49d6f60f';
 const FILES = [
 [
 "./",
-"42511f55d65a"
+"c00345b57bb6"
 ],
 [
 "index.html",
-"42511f55d65a"
+"c00345b57bb6"
 ],
 [
 "abdest.html",
-"cd6c015c5131"
+"461e87d48dbf"
 ],
 [
 "dalailalkhayrat.html",
-"d187eea2db32"
+"4fa31ba27f11"
 ],
 [
 "djevshen.html",
-"e694cfb754e2"
+"274f605e4f78"
 ],
 [
 "dua_kumail.html",
-"080d8643deb1"
+"eca9dc7e1aab"
 ],
 [
 "duaibadet.html",
-"c6b39ae9ad55"
+"15200246aa9b"
 ],
 [
 "duazikr.html",
-"16241af9a879"
+"d771c3d43fd1"
 ],
 [
 "gradinite.html",
-"e0a83e88c25b"
+"3c19b067cfc0"
 ],
 [
 "hizb.html",
-"a9f962eb30d2"
+"711f8b444b0a"
 ],
 [
 "hizb_new.html",
-"66dc046d036d"
+"786ad8b535cd"
 ],
 [
 "irshad.html",
-"45f10a4886b1"
+"1bbde68a0c32"
 ],
 [
 "istigfar.html",
-"9f2520b0cb90"
+"72af96a9330e"
 ],
 [
 "istigfar_group.html",
-"9f1deee3d06d"
+"43a31e589a74"
 ],
 [
 "lekarstva.html",
-"b15101ad7616"
+"a2f7914b50ff"
 ],
 [
 "mechsreshtumagiite.html",
-"a418b9597fae"
+"d4a166a8eb30"
 ],
 [
 "mevlid.html",
-"de88ea199c31"
+"48f596467703"
 ],
 [
 "mevlid_osm.html",
-"a0cec8dfa804"
+"e0ee259da63f"
 ],
 [
 "mevlid_tr.html",
-"21fd47489772"
+"93fe66bf3cb8"
 ],
 [
 "ramazanskadua.html",
-"1d2297b3ad86"
+"32e29d97a37d"
 ],
 [
 "sahifa.html",
-"09514c66e5bc"
+"77c83245a8b8"
 ],
 [
 "salatsalam.html",
-"dd5c0a70b7ff"
+"808d8c3e71a5"
 ],
 [
 "salevati.html",
-"618ece0933c3"
+"9af6ff72b64c"
 ],
 [
 "tainite.html",
-"07c9f0c851e8"
+"572116ccb041"
 ],
 [
 "fonts/files/alegreya-cyrillic-400-italic.woff2",
@@ -424,6 +424,7 @@ const FILES = [
 ];          // [path, content-hash]
 const MANIFEST = '__manifest__'; // {path: hash} of what this cache holds
 const MARK = '__offline_ready__';
+const MO = { ignoreSearch: true, ignoreVary: true };
 const HASH = Object.fromEntries(FILES);
 let running = null;
 
@@ -448,19 +449,22 @@ async function reuse() {
 
 async function download() {
   const { cache, man } = await reuse();
-  let changed = false;
-  for (const [f, h] of FILES) {
-    if (man[f] === h) continue;
+  const todo = FILES.filter(([f, h]) => man[f] !== h);
+  let saving = Promise.resolve();
+  const save = () => (saving = saving.then(() => writeMan(cache, man)));
+  async function one([f, h]) {
     for (let i = 0; i < 3; i++) {
       try {
         const res = await fetch(new Request(f, { cache: 'no-cache' }));
-        if (res.ok) { await cache.put(f, res); man[f] = h; changed = true; break; }
-        if (res.status === 404) { man[f] = 'missing'; break; }   // not on the server: do not block the rest
+        if (res.ok && !res.redirected) { await cache.put(f, res); man[f] = h; await save(); return; }
+        if (res.status === 404) { man[f] = 'missing'; await save(); return; }   // not on the server: do not block the rest
       } catch (e) { /* offline or dropped: try again, then leave it for later */ }
+      await new Promise(r => setTimeout(r, 800));
     }
-    if (changed && Math.random() < 0.2) await writeMan(cache, man);
   }
-  await writeMan(cache, man);
+  const workers = Array.from({ length: 4 }, async () => { while (todo.length) await one(todo.shift()); });
+  await Promise.all(workers);
+  await save();
   const done = FILES.every(([f, h]) => man[f] === h || man[f] === 'missing');
   if (done) {
     await cache.put(MARK, new Response('1'));
@@ -474,7 +478,7 @@ function start() { if (!running) running = download().finally(() => { running = 
 async function resume() {
   if (running) return running;
   if (await (await caches.open(VERSION)).match(MARK)) return;
-  for (const k of await allZikir()) if (await (await caches.open(k)).match(MARK)) return start();
+  return start();
 }
 
 self.addEventListener('install', e => {
@@ -483,10 +487,8 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil((async () => {
     await self.clients.claim();
-    // an app that already had an offline copy keeps itself up to date (only changed files)
-    let had = false;
-    for (const k of await others()) if (await (await caches.open(k)).match(MARK)) { had = true; break; }
-    if (had) start();
+    // keep the offline copy up to date (only changed files are downloaded)
+    start();
   })());
 });
 self.addEventListener('message', e => {
@@ -506,9 +508,9 @@ self.addEventListener('message', e => {
 
 async function fromCaches(req) {
   const cur = await caches.open(VERSION);
-  let hit = await cur.match(req, { ignoreSearch: true });
+  let hit = await cur.match(req, MO);
   if (hit) return hit;
-  for (const k of await others()) { hit = await (await caches.open(k)).match(req, { ignoreSearch: true }); if (hit) return hit; }
+  for (const k of await others()) { hit = await (await caches.open(k)).match(req, MO); if (hit) return hit; }
   return null;
 }
 self.addEventListener('fetch', e => {
@@ -520,7 +522,15 @@ self.addEventListener('fetch', e => {
   e.respondWith((async () => {
     const hit = await fromCaches(req);
     if (hit) return hit;                       // offline copy (current or previous version) first
-    try { return await fetch(req); }
+    try {
+      const res = await fetch(req);
+      // whatever was opened once stays available offline, even before the full download has finished
+      if (res.ok && !res.redirected && res.type === 'basic') {
+        const copy = res.clone();
+        e.waitUntil(caches.open(VERSION).then(c => c.put(req.mode === 'navigate' ? new Request(url.pathname) : req, copy)).catch(() => {}));
+      }
+      return res;
+    }
     catch (err) {
       if (req.mode === 'navigate') {
         const home = (await fromCaches(new Request('index.html'))) || (await fromCaches(new Request('./')));
